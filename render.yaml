@@ -1,5 +1,20 @@
 version: '1'
 
+# Free-tier blueprint: the AFFiNE web service and Redis run on Render's free
+# plans, and the database lives on Neon (https://neon.tech), which keeps your
+# data with point-in-time restore. Render's free Postgres is deleted after
+# 30 days, so it is not used here.
+#
+# When you create the Blueprint, Render asks for the values marked `sync: false`:
+#   DATABASE_URL        Neon connection string, the direct one (host without
+#                       `-pooler`), ending in `?sslmode=require`.
+#   AFFINE_PRIVATE_KEY  An EC private key in PEM format. Free services have no
+#                       disk, so without it a new key is made on every restart
+#                       and users are signed out. Generate one with:
+#                       openssl ecparam -name prime256v1 -genkey -noout
+#   AFFINE_CONFIG_JSON  Optional. Written to ~/.affine/config/config.json on
+#                       boot, e.g. to keep uploaded files in S3/R2 storage.
+
 projects:
   - name: affine
     environments:
@@ -8,26 +23,22 @@ projects:
           - type: web
             name: affine
             runtime: docker
-            plan: standard
+            plan: free
             # The Dockerfile adds a start script to ghcr.io/toeverything/affine:stable. It runs migrations and the server
             dockerfilePath: ./.render/Dockerfile
             dockerContext: ./.render
             healthCheckPath: /info
-            disk:
-              # Uploaded blobs (~/.affine/storage) and the generated private key
-              # (~/.affine/config/private.key) must survive restarts.
-              name: affine-data
-              mountPath: /root/.affine
-              sizeGB: 10
             envVars:
               - key: AFFINE_SERVER_PORT
                 value: 10000
               - key: AFFINE_SERVER_HTTPS
                 value: true
               - key: DATABASE_URL
-                fromDatabase:
-                  name: affine-postgres
-                  property: connectionString
+                sync: false
+              - key: AFFINE_PRIVATE_KEY
+                sync: false
+              - key: AFFINE_CONFIG_JSON
+                sync: false
               - key: REDIS_SERVER_HOST
                 fromService:
                   name: affine-keyvalue
@@ -41,12 +52,6 @@ projects:
 
           - type: keyvalue
             name: affine-keyvalue
-            plan: starter
+            plan: free
             maxmemoryPolicy: noeviction
-            ipAllowList: [] # internal connections only
-
-        databases:
-          - name: affine-postgres
-            plan: basic-256mb
-            postgresMajorVersion: '16'
             ipAllowList: [] # internal connections only
