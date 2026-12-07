@@ -1,0 +1,87 @@
+name: Backup to Google Drive
+
+# Daily copy of the AFFiNE data kept on Neon into Google Drive, at no cost:
+#   - affine.dump: full database (restore with pg_restore)
+#   - csv/<table>.csv: each table as CSV, to open in Google Sheets
+#     (binary columns are left out; they stay in affine.dump)
+#   - files/: uploaded images and files from Neon Object Storage
+# Copies older than BACKUP_KEEP_DAYS are deleted from Drive.
+#
+# Repository secrets (Settings > Secrets and variables > Actions):
+#   NEON_DATABASE_URL     Neon connection string (direct, not -pooler)
+#   S3_ENDPOINT, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
+#                         Neon Object Storage, same values as on Render (optional)
+#   GDRIVE_TOKEN          Output of `rclone authorize "drive" --drive-scope drive.file`
+#                         run on your own computer (the JSON between the arrows)
+
+on:
+  schedule:
+    - cron: '17 7 * * *' # every day, 07:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-to-drive
+  cancel-in-progress: false
+
+env:
+  DRIVE_FOLDER: AFFiNE-backups
+  BACKUP_KEEP_DAYS: 30
+
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+      S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: us-east-2
+      RCLONE_CONFIG_GDRIVE_TYPE: drive
+      RCLONE_CONFIG_GDRIVE_SCOPE: drive.file
+      RCLONE_CONFIG_GDRIVE_TOKEN: ${{ secrets.GDRIVE_TOKEN }}
+    steps:
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-16 rclone
+
+      - name: Dump database
+        run: |
+          set -euo pipefail
+          test -n "$DATABASE_URL" || { echo "NEON_DATABASE_URL secret is missing"; exit 1; }
+          out="backup/$(date -u +%Y-%m-%d)"
+          echo "OUT=$out" >> "$GITHUB_ENV"
+          mkdir -p "$out/csv"
+          pg_dump --format=custom --no-owner --no-privileges -f "$out/affine.dump" "$DATABASE_URL"
+
+          psql "$DATABASE_URL" -At -c "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1" |
+          while read -r table; do
+            cols=$(psql "$DATABASE_URL" -At -c "
+              SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)
+              FROM information_schema.columns
+              WHERE table_schema = 'public' AND table_name = '$table'
+                AND data_type NOT IN ('bytea', 'USER-DEFINED')")
+            [ -n "$cols" ] || continue
+            psql "$DATABASE_URL" -c "\copy (SELECT $cols FROM public.\"$table\") TO '$out/csv/$table.csv' WITH (FORMAT csv, HEADER)"
+          done
+          du -sh "$out"
+
+      - name: Copy uploaded files
+        if: env.S3_ENDPOINT != ''
+        run: |
+          set -euo pipefail
+          for bucket in affine-blobs affine-avatars; do
+            aws s3 sync "s3://$bucket" "$OUT/files/$bucket" --endpoint-url "$S3_ENDPOINT" --only-show-errors
+          done
+          du -sh "$OUT/files"
+
+      - name: Upload to Google Drive
+        run: |
+          set -euo pipefail
+          test -n "$RCLONE_CONFIG_GDRIVE_TOKEN" || { echo "GDRIVE_TOKEN secret is missing"; exit 1; }
+          rclone copy backup "gdrive:$DRIVE_FOLDER" --transfers 4 --stats-one-line -v
+          rclone delete "gdrive:$DRIVE_FOLDER" --min-age "${BACKUP_KEEP_DAYS}d" --rmdirs -v

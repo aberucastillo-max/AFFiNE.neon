@@ -12,8 +12,13 @@ version: '1'
 #                       disk, so without it a new key is made on every restart
 #                       and users are signed out. Generate one with:
 #                       openssl ecparam -name prime256v1 -genkey -noout
-#   AFFINE_CONFIG_JSON  Optional. Written to ~/.affine/config/config.json on
-#                       boot, e.g. to keep uploaded files in S3/R2 storage.
+#   S3_ENDPOINT, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY
+#                       Neon Object Storage (free, 5 GB) for uploaded images and
+#                       files, in the buckets affine-blobs and affine-avatars.
+#                       Without them uploads are lost on every restart.
+#
+# A daily copy of the database (dump + CSV) and the files goes to Google Drive
+# from GitHub Actions: see .github/workflows/backup-to-drive.yml.
 
 projects:
   - name: affine
@@ -37,7 +42,11 @@ projects:
                 sync: false
               - key: AFFINE_PRIVATE_KEY
                 sync: false
-              - key: AFFINE_CONFIG_JSON
+              - key: S3_ENDPOINT
+                sync: false
+              - key: S3_ACCESS_KEY_ID
+                sync: false
+              - key: S3_SECRET_ACCESS_KEY
                 sync: false
               - key: REDIS_SERVER_HOST
                 fromService:
